@@ -1,0 +1,1 @@
+"""SHASHKA ARENA server package."""
