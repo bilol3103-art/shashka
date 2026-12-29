@@ -1,2 +1,0 @@
-# SHASHKA ARENA sof Python standart kutubxonasida ishlaydi — tashqi paket talab qilinmaydi!
-# Python 3.9+ yetarli.
