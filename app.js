@@ -1,0 +1,998 @@
+// SHASHKA ARENA — Asosiy SPA kontrolleri
+
+import { api, detectBackendMode, getCustomServerUrl, getMode, getToken, setCustomServerUrl, setToken } from './api.js';
+import { audio } from './audio.js';
+import { BoardController, spawnCaptureParticles } from './board.js';
+import {
+  applyMove,
+  boardHash,
+  checkGameStatus,
+  createInitialBoard,
+  findMatchingLegalMove,
+  formatMoveNotation,
+  getLegalMoves,
+  isKing,
+  opponent,
+} from './local_engine.js';
+import {
+  renderBottomNav,
+  renderGameArena,
+  renderHome,
+  renderLeaderboard,
+  renderLogin,
+  renderModal,
+  renderProfile,
+  renderPvPLobby,
+  renderRewards,
+  renderRobotSetup,
+  renderSettings,
+  renderShop,
+  renderTopbar,
+} from './views.js';
+import { PvPClient } from './ws.js';
+
+const appEl = document.getElementById('app');
+const modalRoot = document.getElementById('modal-root');
+const toastRoot = document.getElementById('toast-root');
+
+// Read room invite from URL (?room=CODE or /join/CODE)
+function detectInviteCode() {
+  try {
+    const params = new URLSearchParams(location.search);
+    const qRoom = params.get('room');
+    if (qRoom) return qRoom.trim().toUpperCase();
+    const m = location.pathname.match(/^\/join\/([A-Za-z0-9]{4,10})/);
+    if (m) return m[1].toUpperCase();
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+const state = {
+  profile: null,
+  catalog: [],
+  rewards: null,
+  leaderboard: null,
+  lbSort: 'level',
+  matchHistory: [],
+  activeRobotMatch: null,
+  currentMatch: null,
+  localPvpMatch: null,
+  pvpRoom: null,
+  backendMode: 'local',
+  customServerUrl: getCustomServerUrl(),
+  view: 'login',
+  loginName: '',
+  loginAvatar: 'avatar_knight',
+  robotDiff: 'medium',
+  robotColor: 'w',
+  shopTab: 'all',
+  paused: false,
+  submittingMove: false,
+  loading: false,
+  modal: null,
+  floatingReaction: null,
+  pendingRoomCode: detectInviteCode(),
+  rematchPending: false,
+};
+
+const pvp = new PvPClient();
+const boardCtrl = new BoardController({
+  onCommitMove: (move) => commitMove(move),
+});
+
+function toast(message, kind = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  toastRoot.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(20px)';
+    el.style.transition = 'all .22s ease';
+    setTimeout(() => el.remove(), 250);
+  }, 3200);
+}
+
+function launchConfetti() {
+  if (state.profile?.settings?.animations === false) return;
+  const colors = ['#f4c452', '#fde047', '#38bdf8', '#34d399', '#f472b6', '#ffffff'];
+  for (let i = 0; i < 48; i++) {
+    const c = document.createElement('div');
+    c.className = 'confetti-piece';
+    c.style.left = `${Math.random() * 100}vw`;
+    c.style.background = colors[i % colors.length];
+    c.style.animationDelay = `${Math.random() * 0.55}s`;
+    c.style.animationDuration = `${2 + Math.random() * 1.4}s`;
+    document.body.appendChild(c);
+    setTimeout(() => c.remove(), 3800);
+  }
+}
+
+function applyAppearance() {
+  const p = state.profile;
+  if (!p) {
+    document.body.dataset.theme = 'dark';
+    document.body.dataset.bg = 'obsidian';
+    document.body.classList.remove('no-anim');
+    return;
+  }
+  const s = p.settings || {};
+  document.body.dataset.theme = s.theme === 'light' ? 'light' : 'dark';
+  document.body.dataset.bg = p.background || 'obsidian';
+  document.body.classList.toggle('no-anim', s.animations === false);
+  audio.applySettings(s);
+}
+
+function render() {
+  applyAppearance();
+  if (!state.profile) {
+    appEl.innerHTML = renderLogin(state);
+    modalRoot.innerHTML = '';
+    return;
+  }
+
+  let bodyHtml = '';
+  switch (state.view) {
+    case 'home': bodyHtml = renderHome(state); break;
+    case 'robot': bodyHtml = renderRobotSetup(state); break;
+    case 'pvp': bodyHtml = renderPvPLobby(state); break;
+    case 'game-robot':
+    case 'game-local-pvp':
+    case 'game-pvp': bodyHtml = renderGameArena(state, boardCtrl); break;
+    case 'profile': bodyHtml = renderProfile(state); break;
+    case 'leaderboard': bodyHtml = renderLeaderboard(state); break;
+    case 'shop': bodyHtml = renderShop(state); break;
+    case 'rewards': bodyHtml = renderRewards(state); break;
+    case 'settings': bodyHtml = renderSettings(state); break;
+    default: bodyHtml = renderHome(state);
+  }
+
+  appEl.innerHTML = `
+    ${renderTopbar(state)}
+    <main class="main-content">${bodyHtml}</main>
+    ${renderBottomNav(state)}
+  `;
+  modalRoot.innerHTML = renderModal(state.modal);
+
+  // Auto-scroll move history to bottom
+  const histEl = document.getElementById('move-history');
+  if (histEl) histEl.scrollTop = histEl.scrollHeight;
+}
+
+async function refreshProfile() {
+  try {
+    const res = await api.profile();
+    state.profile = res.profile;
+  } catch (e) {
+    if (e.status === 401) {
+      setToken('');
+      state.profile = null;
+      state.view = 'login';
+    }
+  }
+}
+
+async function loadExtrasForView(view) {
+  try {
+    if (view === 'home' || view === 'rewards') {
+      state.rewards = await api.rewards();
+    }
+    if (view === 'home') {
+      const act = await api.activeMatch();
+      state.activeRobotMatch = act.match;
+    }
+    if (view === 'leaderboard') {
+      state.leaderboard = await api.leaderboard(state.lbSort);
+    }
+    if (view === 'profile') {
+      await refreshProfile();
+      const hist = await api.matchHistory();
+      state.matchHistory = hist.matches || [];
+    }
+  } catch {
+    // non-fatal background load
+  }
+  render();
+}
+
+function navigate(view) {
+  if (state.view === view) return;
+  audio.click();
+  state.paused = false;
+  boardCtrl.resetSelection();
+  state.view = view;
+  render();
+  loadExtrasForView(view);
+}
+
+async function startRobotMatch(difficulty, color) {
+  if (state.loading) return;
+  state.loading = true;
+  render();
+  try {
+    const res = await api.startMatch(difficulty, color);
+    state.currentMatch = res.match;
+    state.activeRobotMatch = res.match;
+    state.paused = false;
+    state.modal = null;
+    boardCtrl.resetSelection();
+    state.view = 'game-robot';
+    audio.move();
+    toast(`Robot (${difficulty === 'easy' ? 'Oson' : difficulty === 'hard' ? 'Qiyin' : "O'rtacha"}) bilan o'yin boshlandi!`, 'gold');
+  } catch (e) {
+    toast(e.message, 'error');
+    audio.error();
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+async function commitMove(move) {
+  if (state.view === 'game-pvp') {
+    if (!state.pvpRoom || state.pvpRoom.status !== 'playing') return;
+    pvp.send({ type: 'move', move });
+    return;
+  }
+
+  if (state.view === 'game-local-pvp') {
+    const m = state.localPvpMatch;
+    if (!m || m.status !== 'playing') return;
+    const canonical = findMatchingLegalMove(m.board, m.turn, move);
+    if (!canonical) {
+      toast("Bu yurish shashka qoidalariga zid", 'error');
+      audio.error();
+      return;
+    }
+    const movingP = m.board[canonical.from[0]][canonical.from[1]];
+    const applied = applyMove(m.board, canonical);
+    m.board = applied.board;
+    m.half_move_clock = (canonical.captures.length || (movingP && !isKing(movingP))) ? 0 : m.half_move_clock + 1;
+    m.moves.push({ color: m.turn, notation: formatMoveNotation(canonical), ...canonical, promoted: applied.promoted });
+    m.turn = opponent(m.turn);
+    const h = boardHash(m.board, m.turn);
+    m.position_counts[h] = (m.position_counts[h] || 0) + 1;
+    if (applied.promoted) audio.promote();
+    else if (canonical.captures.length) audio.capture();
+    else audio.move();
+
+    const st = checkGameStatus(m.board, m.turn, m.half_move_clock, m.position_counts);
+    m.legal_moves = st.status === 'playing' ? getLegalMoves(m.board, m.turn) : [];
+    m.must_capture = m.legal_moves.length > 0 && m.legal_moves[0].captures.length > 0;
+    render();
+    if (canonical.captures.length) {
+      spawnCaptureParticles(document.getElementById('arena-board'), canonical.captures, 'w', state.profile?.effect_style, state.profile?.settings?.animations !== false);
+    }
+    if (st.status === 'finished') {
+      m.status = 'finished';
+      m.winner = st.winner;
+      m.reason = st.reason;
+      audio.win();
+      launchConfetti();
+      state.modal = {
+        type: 'game_over',
+        outcome: st.winner === 'draw' ? 'draw' : 'win',
+        winnerLabel: st.winner === 'w' ? "1-o'yinchi (Oq)" : "2-o'yinchi (Qora)",
+        reason: st.reason,
+        reward: null,
+        isPvP: false,
+        isLocalPvP: true,
+      };
+      render();
+    }
+    return;
+  }
+
+  if (!state.currentMatch || state.submittingMove) return;
+  state.submittingMove = true;
+  render();
+  try {
+    const res = await api.sendMove(state.currentMatch.id, move);
+    state.currentMatch = res.match;
+    state.activeRobotMatch = res.match.status === 'playing' ? res.match : null;
+    if (res.profile) state.profile = res.profile;
+
+    // Feedback sounds & particles
+    const pm = res.player_move;
+    const am = res.ai_move;
+    if (pm?.promoted) audio.promote();
+    else if (pm?.captures?.length) audio.capture();
+    else audio.move();
+
+    render();
+    const boardEl = document.getElementById('arena-board');
+    if (pm?.captures?.length) {
+      spawnCaptureParticles(boardEl, pm.captures, res.match.player_color, state.profile.effect_style, state.profile.settings?.animations !== false);
+    }
+
+    if (am) {
+      setTimeout(() => {
+        if (am.promoted) audio.promote();
+        else if (am.captures?.length) audio.capture();
+        else audio.move();
+        if (am.captures?.length) {
+          spawnCaptureParticles(document.getElementById('arena-board'), am.captures, res.match.player_color, state.profile.effect_style, state.profile.settings?.animations !== false);
+        }
+      }, 180);
+    }
+
+    if (res.match.status === 'finished') {
+      const pColor = res.match.player_color;
+      const outcome = res.match.winner === 'draw' ? 'draw' : res.match.winner === pColor ? 'win' : 'loss';
+      if (outcome === 'win') { audio.win(); launchConfetti(); }
+      else if (outcome === 'loss') audio.loss();
+      if (res.reward?.leveled_up) {
+        setTimeout(() => audio.levelUp(), 450);
+        launchConfetti();
+      }
+      state.modal = {
+        type: 'game_over',
+        outcome,
+        reason: res.match.reason,
+        reward: res.reward,
+        isPvP: false,
+      };
+      render();
+    }
+  } catch (e) {
+    toast(e.message, 'error');
+    audio.error();
+  } finally {
+    state.submittingMove = false;
+    render();
+  }
+}
+
+// WebSocket message handler for real-time PvP
+pvp.onMessage(async (msg) => {
+  if (msg.type === 'auth_ok') {
+    if (state.pendingRoomCode && state.profile) {
+      const code = state.pendingRoomCode;
+      state.pendingRoomCode = '';
+      try { history.replaceState({}, '', '/'); } catch { /* ignore */ }
+      pvp.send({ type: 'join_room', code });
+    }
+    return;
+  }
+
+  if (msg.type === 'room_created') {
+    state.pvpRoom = msg.room;
+    state.view = 'pvp';
+    toast(`Xona yaratildi: ${msg.room.code}`, 'gold');
+    render();
+    return;
+  }
+
+  if (msg.type === 'room_state') {
+    state.pvpRoom = msg.room;
+    if (msg.room.status === 'playing' || msg.room.status === 'finished') {
+      state.view = 'game-pvp';
+    } else {
+      state.view = 'pvp';
+    }
+    render();
+    return;
+  }
+
+  if (msg.type === 'game_started' || msg.type === 'rematch_started') {
+    state.pvpRoom = msg.room;
+    state.modal = null;
+    state.rematchPending = false;
+    state.paused = false;
+    boardCtrl.resetSelection();
+    state.view = 'game-pvp';
+    audio.promote();
+    toast(msg.type === 'rematch_started' ? "Yangi partiya boshlandi! Ranglar almashdi." : "Do'stingiz qo'shildi! O'yin boshlandi!", 'success');
+    render();
+    return;
+  }
+
+  if (msg.type === 'move_made') {
+    state.pvpRoom = msg.room;
+    const lm = msg.last_move;
+    if (lm?.promoted) audio.promote();
+    else if (lm?.captures?.length) audio.capture();
+    else audio.move();
+    render();
+    if (lm?.captures?.length) {
+      spawnCaptureParticles(document.getElementById('arena-board'), lm.captures, msg.room.my_color, state.profile?.effect_style, state.profile?.settings?.animations !== false);
+    }
+    return;
+  }
+
+  if (msg.type === 'game_over') {
+    state.pvpRoom = msg.room;
+    state.rematchPending = false;
+    const myColor = msg.room.my_color;
+    const outcome = msg.room.winner === 'draw' ? 'draw' : msg.room.winner === myColor ? 'win' : 'loss';
+    if (outcome === 'win') { audio.win(); launchConfetti(); }
+    else if (outcome === 'loss') audio.loss();
+    if (msg.room.my_reward?.leveled_up) {
+      setTimeout(() => audio.levelUp(), 450);
+      launchConfetti();
+    }
+    await refreshProfile();
+    state.modal = {
+      type: 'game_over',
+      outcome,
+      reason: msg.room.reason,
+      reward: msg.room.my_reward,
+      isPvP: true,
+    };
+    render();
+    return;
+  }
+
+  if (msg.type === 'player_disconnected') {
+    state.pvpRoom = msg.room;
+    toast("Raqib aloqadan uzildi. Qayta ulanishi kutilmoqda...", 'error');
+    render();
+    return;
+  }
+
+  if (msg.type === 'player_reconnected') {
+    state.pvpRoom = msg.room;
+    toast("Raqib qayta ulandi!", 'success');
+    render();
+    return;
+  }
+
+  if (msg.type === 'draw_offered') {
+    state.pvpRoom = msg.room;
+    if (msg.from_color !== msg.room.my_color) {
+      state.modal = { type: 'draw_offer' };
+      render();
+    } else {
+      toast("Durang taklifi yuborildi", 'gold');
+    }
+    return;
+  }
+
+  if (msg.type === 'draw_declined') {
+    toast("Durang taklifi rad etildi");
+    return;
+  }
+
+  if (msg.type === 'rematch_offered') {
+    state.pvpRoom = msg.room;
+    if (msg.from_color !== msg.room.my_color) {
+      state.modal = { type: 'rematch_offer' };
+      render();
+    }
+    return;
+  }
+
+  if (msg.type === 'rematch_declined') {
+    state.rematchPending = false;
+    toast("Qayta o'ynash taklifi rad etildi");
+    render();
+    return;
+  }
+
+  if (msg.type === 'reaction') {
+    const label = msg.from_color === msg.room?.my_color ? `Siz: ${msg.text}` : `Raqib: ${msg.text}`;
+    state.floatingReaction = label;
+    audio.click();
+    render();
+    clearTimeout(state._reactTimer);
+    state._reactTimer = setTimeout(() => {
+      state.floatingReaction = null;
+      render();
+    }, 2200);
+    return;
+  }
+
+  if (msg.type === 'left_room') {
+    state.pvpRoom = null;
+    if (state.view === 'game-pvp' || state.view === 'pvp') {
+      state.view = 'home';
+      render();
+    }
+    return;
+  }
+
+  if (msg.type === 'error') {
+    toast(msg.message || 'Xatolik yuz berdi', 'error');
+    audio.error();
+  }
+});
+
+// Event Delegation (Click)
+document.addEventListener('click', async (ev) => {
+  const sq = ev.target.closest('.sq[data-r][data-c]');
+  if (sq && (state.view === 'game-robot' || state.view === 'game-pvp' || state.view === 'game-local-pvp')) {
+    const isPvP = state.view === 'game-pvp';
+    const isLocalPvP = state.view === 'game-local-pvp';
+    const match = isPvP ? state.pvpRoom : isLocalPvP ? state.localPvpMatch : state.currentMatch;
+    if (!match) return;
+    const myColor = isLocalPvP ? match.turn : isPvP ? match.my_color || 'w' : match.player_color || 'w';
+    const canMove = match.status === 'playing' && match.turn === myColor && !state.paused && !state.submittingMove;
+    boardCtrl.handleSquareClick(
+      Number(sq.dataset.r),
+      Number(sq.dataset.c),
+      {
+        board: match.board,
+        myColor,
+        legalMoves: match.legal_moves || [],
+        mustCapture: match.must_capture,
+        canMove,
+        onHint: (txt) => toast(txt, 'error'),
+      },
+      render
+    );
+    return;
+  }
+
+  const navBtn = ev.target.closest('[data-nav]');
+  if (navBtn) {
+    navigate(navBtn.dataset.nav);
+    return;
+  }
+
+  const avBtn = ev.target.closest('[data-pick-avatar]');
+  if (avBtn) {
+    state.loginAvatar = avBtn.dataset.pickAvatar;
+    audio.select();
+    render();
+    return;
+  }
+
+  const diffBtn = ev.target.closest('[data-pick-diff]');
+  if (diffBtn) {
+    state.robotDiff = diffBtn.dataset.pickDiff;
+    audio.select();
+    render();
+    return;
+  }
+
+  const colBtn = ev.target.closest('[data-pick-color]');
+  if (colBtn) {
+    state.robotColor = colBtn.dataset.pickColor;
+    audio.select();
+    render();
+    return;
+  }
+
+  const shopTab = ev.target.closest('[data-shop-tab]');
+  if (shopTab) {
+    state.shopTab = shopTab.dataset.shopTab;
+    audio.click();
+    render();
+    return;
+  }
+
+  const lbSort = ev.target.closest('[data-lb-sort]');
+  if (lbSort) {
+    state.lbSort = lbSort.dataset.lbSort;
+    audio.click();
+    try {
+      state.leaderboard = await api.leaderboard(state.lbSort);
+    } catch { /* ignore */ }
+    render();
+    return;
+  }
+
+  const toggleBtn = ev.target.closest('[data-toggle]');
+  if (toggleBtn) {
+    const key = toggleBtn.dataset.toggle;
+    const cur = state.profile?.settings?.[key];
+    const nextVal = key === 'music' ? !cur : cur === false;
+    try {
+      const res = await api.updateProfile({ settings: { [key]: nextVal } });
+      state.profile = res.profile;
+      applyAppearance();
+      audio.click();
+      render();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    return;
+  }
+
+  const actionEl = ev.target.closest('[data-action]');
+  if (!actionEl) return;
+  const action = actionEl.dataset.action;
+
+  switch (action) {
+    case 'quick-play':
+      if (state.activeRobotMatch) {
+        state.currentMatch = state.activeRobotMatch;
+        boardCtrl.resetSelection();
+        state.view = 'game-robot';
+        render();
+      } else {
+        await startRobotMatch(state.robotDiff || 'medium', state.robotColor || 'w');
+      }
+      break;
+
+    case 'resume-saved-match':
+      if (state.activeRobotMatch) {
+        state.currentMatch = state.activeRobotMatch;
+        boardCtrl.resetSelection();
+        state.paused = false;
+        state.view = 'game-robot';
+        render();
+      }
+      break;
+
+    case 'discard-saved-match':
+      if (state.activeRobotMatch) {
+        try {
+          await api.finishMatch(state.activeRobotMatch.id, 'abandon');
+          state.activeRobotMatch = null;
+          toast("Saqlangan o'yin bekor qilindi");
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+        render();
+      }
+      break;
+
+    case 'start-robot-match':
+      await startRobotMatch(state.robotDiff, state.robotColor);
+      break;
+
+    case 'restart-robot':
+      state.modal = null;
+      await startRobotMatch(state.currentMatch?.difficulty || state.robotDiff || 'medium', state.currentMatch?.player_color || state.robotColor || 'w');
+      break;
+
+    case 'pause-game':
+      state.paused = !state.paused;
+      audio.click();
+      render();
+      break;
+
+    case 'resume-game':
+      state.paused = false;
+      audio.click();
+      render();
+      break;
+
+    case 'resign-game':
+      state.modal = { type: 'confirm_resign' };
+      render();
+      break;
+
+    case 'confirm-resign-yes':
+      state.modal = null;
+      if (state.view === 'game-local-pvp' && state.localPvpMatch) {
+        const loser = state.localPvpMatch.turn;
+        const winner = opponent(loser);
+        state.localPvpMatch.status = 'finished';
+        state.localPvpMatch.winner = winner;
+        state.modal = {
+          type: 'game_over',
+          outcome: 'win',
+          winnerLabel: winner === 'w' ? "1-o'yinchi (Oq)" : "2-o'yinchi (Qora)",
+          reason: 'resign',
+          reward: null,
+          isPvP: false,
+          isLocalPvP: true,
+        };
+        render();
+      } else if (state.view === 'game-pvp') {
+        pvp.send({ type: 'resign' });
+      } else if (state.currentMatch) {
+        try {
+          const res = await api.finishMatch(state.currentMatch.id, 'resign');
+          state.currentMatch = res.match;
+          state.activeRobotMatch = null;
+          if (res.profile) state.profile = res.profile;
+          audio.loss();
+          state.modal = {
+            type: 'game_over',
+            outcome: 'loss',
+            reason: 'resign',
+            reward: res.reward,
+            isPvP: false,
+          };
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+        render();
+      }
+      break;
+
+    case 'exit-game':
+    case 'modal-go-home':
+      state.modal = null;
+      state.paused = false;
+      boardCtrl.resetSelection();
+      if (state.view === 'game-pvp' && state.pvpRoom?.status === 'finished') {
+        pvp.send({ type: 'leave_room' });
+      }
+      state.view = 'home';
+      render();
+      loadExtrasForView('home');
+      break;
+
+    case 'close-modal':
+      state.modal = null;
+      render();
+      break;
+
+    case 'start-local-pvp': {
+      const board = createInitialBoard();
+      const legal = getLegalMoves(board, 'w');
+      state.localPvpMatch = {
+        board,
+        turn: 'w',
+        half_move_clock: 0,
+        position_counts: { [boardHash(board, 'w')]: 1 },
+        moves: [],
+        legal_moves: legal,
+        must_capture: false,
+        status: 'playing',
+        winner: null,
+        reason: null,
+      };
+      state.modal = null;
+      state.paused = false;
+      boardCtrl.resetSelection();
+      state.view = 'game-local-pvp';
+      audio.move();
+      toast("2 o'yinchilik o'yin boshlandi! Oqlar yuradi.", 'gold');
+      render();
+      break;
+    }
+
+    case 'pvp-create':
+      audio.click();
+      pvp.connect();
+      pvp.send({ type: 'create_room' });
+      break;
+
+    case 'pvp-leave':
+      pvp.send({ type: 'leave_room' });
+      state.pvpRoom = null;
+      state.view = 'pvp';
+      render();
+      break;
+
+    case 'copy-invite': {
+      const url = `${location.origin}${location.pathname}?room=${state.pvpRoom?.code || ''}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        toast("Taklif havolasi nusxalandi!", 'success');
+      } catch {
+        toast("Havolani qo'lda nusxalang: " + url);
+      }
+      break;
+    }
+
+    case 'copy-code':
+    case 'pvp-copy-code': {
+      const code = state.pvpRoom?.code || '';
+      try {
+        await navigator.clipboard.writeText(code);
+        toast(`Xona kodi nusxalandi: ${code}`, 'success');
+      } catch {
+        toast(`Kod: ${code}`);
+      }
+      break;
+    }
+
+    case 'pvp-draw-offer':
+      pvp.send({ type: 'draw_offer' });
+      break;
+
+    case 'pvp-draw-accept':
+      state.modal = null;
+      pvp.send({ type: 'draw_respond', accept: true });
+      render();
+      break;
+
+    case 'pvp-draw-decline':
+      state.modal = null;
+      pvp.send({ type: 'draw_respond', accept: false });
+      render();
+      break;
+
+    case 'pvp-rematch-offer':
+      state.rematchPending = true;
+      pvp.send({ type: 'rematch_offer' });
+      toast("Qayta o'ynash taklifi yuborildi", 'gold');
+      render();
+      break;
+
+    case 'pvp-rematch-accept':
+      state.modal = null;
+      pvp.send({ type: 'rematch_respond', accept: true });
+      render();
+      break;
+
+    case 'pvp-rematch-decline':
+      state.modal = null;
+      pvp.send({ type: 'rematch_respond', accept: false });
+      render();
+      break;
+
+    case 'pvp-react':
+      pvp.send({ type: 'reaction', id: actionEl.dataset.react });
+      break;
+
+    case 'buy-item':
+      try {
+        const res = await api.buyItem(actionEl.dataset.item);
+        state.profile = res.profile;
+        audio.coin();
+        toast(`«${res.item.name}» sotib olindi!`, 'gold');
+        if (res.new_achievements?.length) {
+          toast(`Yangi yutuq: ${res.new_achievements[0].name}`, 'success');
+        }
+        render();
+      } catch (e) {
+        toast(e.message, 'error');
+        audio.error();
+      }
+      break;
+
+    case 'equip-item':
+      try {
+        const res = await api.equipItem(actionEl.dataset.item);
+        state.profile = res.profile;
+        audio.select();
+        toast("Yangi ko'rinish qo'llandi!", 'success');
+        render();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+      break;
+
+    case 'claim-daily':
+      try {
+        const res = await api.claimDaily();
+        state.profile = res.profile;
+        state.rewards = res.rewards;
+        audio.coin();
+        launchConfetti();
+        toast(`${res.day}-kun bonusi: +${res.coins} Coin, +${res.xp} XP!`, 'gold');
+        if (res.leveled_up) {
+          audio.levelUp();
+          state.modal = { type: 'level_up', level: res.new_level };
+        }
+        render();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+      break;
+
+    case 'claim-quest':
+      try {
+        const res = await api.claimQuest(actionEl.dataset.quest);
+        state.profile = res.profile;
+        state.rewards = res.rewards;
+        audio.coin();
+        toast(`Topshiriq mukofoti: +${res.coins} Coin, +${res.xp} XP!`, 'gold');
+        if (res.leveled_up) {
+          audio.levelUp();
+          launchConfetti();
+          state.modal = { type: 'level_up', level: res.new_level };
+        }
+        render();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+      break;
+
+    case 'toggle-theme': {
+      const curTheme = state.profile?.settings?.theme === 'light' ? 'dark' : 'light';
+      try {
+        const res = await api.updateProfile({ settings: { theme: curTheme } });
+        state.profile = res.profile;
+        audio.click();
+        render();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+      break;
+    }
+  }
+});
+
+// Form submissions
+document.addEventListener('submit', async (ev) => {
+  if (ev.target.id === 'login-form') {
+    ev.preventDefault();
+    const nameInput = document.getElementById('login-name');
+    const name = (nameInput?.value || '').trim();
+    if (name.length < 2) {
+      toast("Ism kamida 2 ta harfdan iborat bo'lsin", 'error');
+      return;
+    }
+    state.loginName = name;
+    try {
+      const res = await api.login(name, state.loginAvatar);
+      setToken(res.token);
+      state.profile = res.profile;
+      state.view = 'home';
+      audio.win();
+      toast(`Xush kelibsiz, ${state.profile.name}!`, 'gold');
+      await loadExtrasForView('home');
+      pvp.connect();
+    } catch (e) {
+      toast(e.message, 'error');
+      audio.error();
+    }
+    return;
+  }
+
+  if (ev.target.id === 'pvp-join-form') {
+    ev.preventDefault();
+    const code = (document.getElementById('pvp-join-code')?.value || '').trim().toUpperCase();
+    if (!code) return;
+    audio.click();
+    pvp.connect();
+    pvp.send({ type: 'join_room', code });
+    return;
+  }
+
+  if (ev.target.id === 'connect-server-form') {
+    ev.preventDefault();
+    const url = (document.getElementById('custom-server-url')?.value || '').trim();
+    setCustomServerUrl(url);
+    state.customServerUrl = url;
+    const mode = await detectBackendMode();
+    state.backendMode = mode;
+    if (mode === 'server') {
+      toast("Onlayn server muvaffaqiyatli ulandi!", 'success');
+      pvp.connect();
+    } else {
+      toast("Bu manzilda SHASHKA ARENA serveri topilmadi", 'error');
+    }
+    render();
+    return;
+  }
+
+  if (ev.target.id === 'rename-form') {
+    ev.preventDefault();
+    const name = (document.getElementById('settings-name')?.value || '').trim();
+    try {
+      const res = await api.updateProfile({ name });
+      state.profile = res.profile;
+      audio.select();
+      toast("Ismingiz muvaffaqiyatli saqlandi!", 'success');
+      render();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+});
+
+// Keep input value synced while picking avatar on login screen
+document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'login-name') {
+    state.loginName = ev.target.value;
+  }
+});
+
+// Boot
+async function boot() {
+  state.backendMode = await detectBackendMode();
+  try {
+    const cat = await api.catalog();
+    state.catalog = cat.items || [];
+  } catch {
+    state.catalog = [];
+  }
+
+  if (getToken() || state.backendMode === 'local') {
+    try {
+      const res = await api.profile();
+      state.profile = res.profile;
+      state.view = 'home';
+      await loadExtrasForView('home');
+      if (state.backendMode === 'server') pvp.connect();
+      return;
+    } catch {
+      if (state.backendMode === 'server') setToken('');
+    }
+  }
+  state.view = 'login';
+  render();
+}
+
+boot();
