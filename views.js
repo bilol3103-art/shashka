@@ -587,96 +587,94 @@ export function renderGameArena(state, boardCtrl) {
   ];
 
   return `
-    <div class="view-enter">
-      <div class="arena-layout">
-        <div class="board-column">
-          <div class="player-bar ${match.status === 'playing' && match.turn === oppColor ? 'active-turn' : ''}">
-            <div class="pb-left">
-              ${renderAvatar(oppPlayer.avatar, oppPlayer.frame || 'none', 'sm')}
-              <div style="min-width:0">
-                <div class="pb-name">${escapeHtml(oppPlayer.name)}</div>
-                <div class="pb-sub">
-                  <span class="piece-dot ${oppColor}" style="width:12px;height:12px"></span>
-                  ${oppColor === 'w' ? 'Oq' : 'Qora'} • Level ${oppPlayer.level || 1}
-                  ${isPvP ? (oppPlayer.connected === false ? '• <span style="color:#f87171">Oflayn</span>' : '• <span style="color:#34d399">Onlayn</span>') : ''}
-                </div>
+    <div class="arena-layout" id="arena-layout">
+      <div class="board-column">
+        <div class="player-bar ${match.status === 'playing' && match.turn === oppColor ? 'active-turn' : ''}" id="opp-player-bar">
+          <div class="pb-left">
+            ${renderAvatar(oppPlayer.avatar, oppPlayer.frame || 'none', 'sm')}
+            <div style="min-width:0">
+              <div class="pb-name">${escapeHtml(oppPlayer.name)}</div>
+              <div class="pb-sub">
+                <span class="piece-dot ${oppColor}" style="width:12px;height:12px"></span>
+                ${oppColor === 'w' ? 'Oq' : 'Qora'} • Level ${oppPlayer.level || 1}
+                ${isPvP ? (oppPlayer.connected === false ? '• <span style="color:#a93226">Oflayn</span>' : '• <span style="color:#1f6f52">Onlayn</span>') : ''}
               </div>
             </div>
-            <div class="pb-right">
-              ${match.status === 'playing' && match.turn === oppColor ? '<span class="turn-tag">Navbat</span>' : ''}
-              <span class="piece-counter">${oppPieces}${oppKings ? ` <small style="color:var(--gold)">(${oppKings}👑)</small>` : ''}</span>
-            </div>
           </div>
-
-          <div style="position:relative;width:100%;max-width:580px">
-            ${boardHtml}
-            ${state.floatingReaction ? `<div class="reaction-toast">${escapeHtml(state.floatingReaction)}</div>` : ''}
-          </div>
-
-          <div class="player-bar ${isMyTurn ? 'active-turn' : ''}">
-            <div class="pb-left">
-              ${renderAvatar(mePlayer.avatar, mePlayer.frame || 'none', 'sm')}
-              <div style="min-width:0">
-                <div class="pb-name">${escapeHtml(mePlayer.name)} (Siz)</div>
-                <div class="pb-sub">
-                  <span class="piece-dot ${myColor}" style="width:12px;height:12px"></span>
-                  ${myColor === 'w' ? 'Oq' : 'Qora'} • Level ${mePlayer.level || p.level}
-                </div>
-              </div>
-            </div>
-            <div class="pb-right">
-              ${isMyTurn ? '<span class="turn-tag">Sizning navbat</span>' : ''}
-              <span class="piece-counter">${myPieces}${myKings ? ` <small style="color:var(--gold)">(${myKings}👑)</small>` : ''}</span>
-            </div>
+          <div class="pb-right" id="opp-pb-right">
+            ${match.status === 'playing' && match.turn === oppColor ? '<span class="turn-tag">Navbat</span>' : ''}
+            <span class="piece-counter">${oppPieces}${oppKings ? ` <small style="color:var(--gold)">(${oppKings}👑)</small>` : ''}</span>
           </div>
         </div>
 
-        <aside class="arena-side">
-          <div class="glass-card side-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-              <span class="chip ${isPvP || isLocalPvP ? 'chip-emerald' : 'chip-blue'}">${isLocalPvP ? "2 o'yinchi (Lokal)" : isPvP ? `Xona: ${match.code}` : `Robot • ${diffLabel(match.difficulty)}`}</span>
-              <span style="font-size:.78rem;color:var(--text-muted);font-weight:700">${moves.length} yurish</span>
-            </div>
-            <div class="status-banner ${bannerCls}">${bannerText}</div>
-          </div>
+        <div style="position:relative;width:100%;max-width:580px">
+          ${boardHtml}
+          ${state.floatingReaction ? `<div class="reaction-toast">${escapeHtml(state.floatingReaction)}</div>` : ''}
+        </div>
 
-          <div class="glass-card side-card">
-            <h4>Boshqaruv</h4>
-            <div class="controls-grid">
-              ${
-                isLocalPvP
-                  ? `<button class="btn btn-ghost btn-sm" data-action="pause-game">${icon('pause')} ${state.paused ? 'Davom' : "To'xtatish"}</button>
-                     <button class="btn btn-ghost btn-sm" data-action="start-local-pvp">${icon('refresh')} Qayta</button>`
-                  : !isPvP
-                  ? `<button class="btn btn-ghost btn-sm" data-action="pause-game">${icon('pause')} ${state.paused ? 'Davom' : "To'xtatish"}</button>
-                     <button class="btn btn-ghost btn-sm" data-action="restart-robot">${icon('refresh')} Qayta</button>`
-                  : `<button class="btn btn-ghost btn-sm" data-action="pvp-draw-offer" ${match.status !== 'playing' ? 'disabled' : ''}>${icon('handshake')} Durang</button>
-                     <button class="btn btn-ghost btn-sm" data-action="pvp-copy-code">${icon('copy')} Kod</button>`
-              }
-              <button class="btn btn-danger btn-sm" data-action="resign-game" ${match.status !== 'playing' ? 'disabled' : ''}>${icon('flag')} Taslim</button>
-              <button class="btn btn-ghost btn-sm" data-action="exit-game">${icon('home')} Menyu</button>
+        <div class="player-bar ${isMyTurn ? 'active-turn' : ''}" id="me-player-bar">
+          <div class="pb-left">
+            ${renderAvatar(mePlayer.avatar, mePlayer.frame || 'none', 'sm')}
+            <div style="min-width:0">
+              <div class="pb-name">${escapeHtml(mePlayer.name)} (Siz)</div>
+              <div class="pb-sub">
+                <span class="piece-dot ${myColor}" style="width:12px;height:12px"></span>
+                ${myColor === 'w' ? 'Oq' : 'Qora'} • Level ${mePlayer.level || p.level}
+              </div>
             </div>
           </div>
-
-          ${
-            isPvP
-              ? `<div class="glass-card side-card">
-                   <h4>Tezkor xabar</h4>
-                   <div class="reactions-row">
-                     ${reactionItems
-                       .map(([id, txt]) => `<button class="react-btn" data-action="pvp-react" data-react="${id}">${txt}</button>`)
-                       .join('')}
-                   </div>
-                 </div>`
-              : ''
-          }
-
-          <div class="glass-card side-card">
-            <h4>Yurishlar tarixi</h4>
-            <div class="move-history" id="move-history">${historyHtml}</div>
+          <div class="pb-right" id="me-pb-right">
+            ${isMyTurn ? '<span class="turn-tag">Sizning navbat</span>' : ''}
+            <span class="piece-counter">${myPieces}${myKings ? ` <small style="color:var(--gold)">(${myKings}👑)</small>` : ''}</span>
           </div>
-        </aside>
+        </div>
       </div>
+
+      <aside class="arena-side">
+        <div class="glass-card side-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+            <span class="chip ${isPvP || isLocalPvP ? 'chip-emerald' : 'chip-blue'}">${isLocalPvP ? "2 o'yinchi (Lokal)" : isPvP ? `Xona: ${match.code}` : `Robot • ${diffLabel(match.difficulty)}`}</span>
+            <span style="font-size:.78rem;color:var(--text-muted);font-weight:700" id="move-count-label">${moves.length} yurish</span>
+          </div>
+          <div class="status-banner ${bannerCls}" id="arena-status-banner">${bannerText}</div>
+        </div>
+
+        <div class="glass-card side-card">
+          <h4>Boshqaruv</h4>
+          <div class="controls-grid">
+            ${
+              isLocalPvP
+                ? `<button class="btn btn-ghost btn-sm" data-action="pause-game">${icon('pause')} ${state.paused ? 'Davom' : "To'xtatish"}</button>
+                   <button class="btn btn-ghost btn-sm" data-action="start-local-pvp">${icon('refresh')} Qayta</button>`
+                : !isPvP
+                ? `<button class="btn btn-ghost btn-sm" data-action="pause-game">${icon('pause')} ${state.paused ? 'Davom' : "To'xtatish"}</button>
+                   <button class="btn btn-ghost btn-sm" data-action="restart-robot">${icon('refresh')} Qayta</button>`
+                : `<button class="btn btn-ghost btn-sm" data-action="pvp-draw-offer" ${match.status !== 'playing' ? 'disabled' : ''}>${icon('handshake')} Durang</button>
+                   <button class="btn btn-ghost btn-sm" data-action="pvp-copy-code">${icon('copy')} Kod</button>`
+            }
+            <button class="btn btn-danger btn-sm" data-action="resign-game" ${match.status !== 'playing' ? 'disabled' : ''}>${icon('flag')} Taslim</button>
+            <button class="btn btn-ghost btn-sm" data-action="exit-game">${icon('home')} Menyu</button>
+          </div>
+        </div>
+
+        ${
+          isPvP
+            ? `<div class="glass-card side-card">
+                 <h4>Tezkor xabar</h4>
+                 <div class="reactions-row">
+                   ${reactionItems
+                     .map(([id, txt]) => `<button class="react-btn" data-action="pvp-react" data-react="${id}">${txt}</button>`)
+                     .join('')}
+                 </div>
+               </div>`
+            : ''
+        }
+
+        <div class="glass-card side-card">
+          <h4>Yurishlar tarixi</h4>
+          <div class="move-history" id="move-history">${historyHtml}</div>
+        </div>
+      </aside>
     </div>
   `;
 }

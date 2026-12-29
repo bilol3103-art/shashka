@@ -376,7 +376,7 @@ export const localApi = {
         last_daily_claim: null,
         hard_wins: 0,
         pvp_wins: 0,
-        settings: { sound: true, music: false, theme: 'dark', animations: true, language: 'uz' },
+        settings: { sound: true, music: false, theme: 'light', animations: true, language: 'uz' },
         inventory: [...FREE_IDS],
         unlocked_achievements: {},
         created_at: new Date().toISOString(),

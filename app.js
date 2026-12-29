@@ -2,7 +2,7 @@
 
 import { api, detectBackendMode, getCustomServerUrl, getMode, getToken, setCustomServerUrl, setToken } from './api.js';
 import { audio } from './audio.js';
-import { BoardController, spawnCaptureParticles } from './board.js';
+import { BoardController, animateMoveOnBoard, countBoardPieces, spawnCaptureParticles } from './board.js';
 import {
   applyMove,
   boardHash,
@@ -75,6 +75,10 @@ const state = {
   floatingReaction: null,
   pendingRoomCode: detectInviteCode(),
   rematchPending: false,
+  pulseOppLast: false,
+  displayBoardOverride: null,
+  lastMoveOverride: null,
+  lastRenderedView: null,
 };
 
 const pvp = new PvPClient();
@@ -113,25 +117,156 @@ function launchConfetti() {
 function applyAppearance() {
   const p = state.profile;
   if (!p) {
-    document.body.dataset.theme = 'dark';
+    document.body.dataset.theme = 'light';
     document.body.dataset.bg = 'obsidian';
     document.body.classList.remove('no-anim');
     return;
   }
   const s = p.settings || {};
-  document.body.dataset.theme = s.theme === 'light' ? 'light' : 'dark';
+  document.body.dataset.theme = s.theme === 'dark' ? 'dark' : 'light';
   document.body.dataset.bg = p.background || 'obsidian';
   document.body.classList.toggle('no-anim', s.animations === false);
   audio.applySettings(s);
 }
 
-function render() {
+function activeMatchObj() {
+  if (state.view === 'game-pvp') return state.pvpRoom;
+  if (state.view === 'game-local-pvp') return state.localPvpMatch;
+  return state.currentMatch;
+}
+
+function renderMoveHistoryRows(moves) {
+  if (!moves?.length) {
+    return `<div style="text-align:center;color:var(--text-dim);font-size:.82rem;padding:18px 0">Hozircha yurishlar yo'q</div>`;
+  }
+  let html = '';
+  for (let i = 0; i < moves.length; i += 2) {
+    const m1 = moves[i];
+    const m2 = moves[i + 1];
+    const c1 = m1 ? (m1.captures?.length ? 'capture' : m1.promoted ? 'promo' : '') : '';
+    const c2 = m2 ? (m2.captures?.length ? 'capture' : m2.promoted ? 'promo' : '') : '';
+    html += `
+      <div class="move-row">
+        <span class="move-num">${i / 2 + 1}.</span>
+        <span class="move-cell ${c1}">${m1 ? m1.notation : ''}</span>
+        <span class="move-cell ${c2}">${m2 ? m2.notation : ''}</span>
+      </div>`;
+  }
+  return html;
+}
+
+// Surgical in-place update inside the game arena -> ZERO screen flicker!
+function updateArenaInPlace() {
+  const gridEl = document.getElementById('arena-board-grid');
+  const match = activeMatchObj();
+  if (!gridEl || !match || !state.profile) {
+    render();
+    return;
+  }
+
+  const isPvP = state.view === 'game-pvp';
+  const isLocalPvP = state.view === 'game-local-pvp';
+  const myColor = isLocalPvP ? 'w' : isPvP ? match.my_color || 'w' : match.player_color || 'w';
+  const oppColor = myColor === 'w' ? 'b' : 'w';
+  const boardToShow = state.displayBoardOverride || match.board;
+  const isMyTurn = match.status === 'playing' && (isLocalPvP || match.turn === myColor);
+  const canMove = isMyTurn && !state.paused && !state.submittingMove && !state.displayBoardOverride;
+  const lastMove = state.lastMoveOverride || (match.moves?.length ? match.moves[match.moves.length - 1] : null);
+
+  gridEl.innerHTML = boardCtrl.renderSquaresHTML({
+    board: boardToShow,
+    myColor,
+    legalMoves: match.legal_moves || [],
+    mustCapture: match.must_capture,
+    canMove,
+    lastMove,
+    pulseOppLast: state.pulseOppLast,
+  });
+
+  // Update player bars, counters, status banner & move history in place
+  const counts = countBoardPieces(boardToShow);
+  const myPieces = myColor === 'w' ? counts.w : counts.b;
+  const oppPieces = oppColor === 'w' ? counts.w : counts.b;
+  const myKings = myColor === 'w' ? counts.wK : counts.bK;
+  const oppKings = oppColor === 'w' ? counts.wK : counts.bK;
+
+  const oppBar = document.getElementById('opp-player-bar');
+  const meBar = document.getElementById('me-player-bar');
+  const oppRight = document.getElementById('opp-pb-right');
+  const meRight = document.getElementById('me-pb-right');
+  if (oppBar) oppBar.classList.toggle('active-turn', match.status === 'playing' && match.turn === oppColor);
+  if (meBar) meBar.classList.toggle('active-turn', match.status === 'playing' && match.turn === myColor);
+  if (oppRight) {
+    oppRight.innerHTML = `${match.status === 'playing' && match.turn === oppColor ? '<span class="turn-tag">Navbat</span>' : ''}<span class="piece-counter">${oppPieces}${oppKings ? ` <small style="color:var(--gold)">(${oppKings}👑)</small>` : ''}</span>`;
+  }
+  if (meRight) {
+    meRight.innerHTML = `${isMyTurn && !isLocalPvP ? '<span class="turn-tag">Sizning navbat</span>' : ''}<span class="piece-counter">${myPieces}${myKings ? ` <small style="color:var(--gold)">(${myKings}👑)</small>` : ''}</span>`;
+  }
+
+  const statusEl = document.getElementById('arena-status-banner');
+  if (statusEl) {
+    let cls = 'status-banner';
+    let txt = '';
+    if (match.status === 'finished') {
+      txt = "O'yin yakunlandi";
+    } else if (state.submittingMove && !isPvP) {
+      cls += ' warn';
+      txt = "Raqib yurmoqda...";
+    } else if (isPvP && match.disconnected_colors?.includes(oppColor)) {
+      cls += ' warn';
+      txt = "Raqib aloqadan uzildi — qayta ulanishi kutilmoqda...";
+    } else if (isLocalPvP && match.must_capture) {
+      cls += ' alert';
+      txt = `${match.turn === 'w' ? 'Oqlar' : 'Qoralar'} majburiy urishi kerak!`;
+    } else if (isLocalPvP) {
+      cls += ' your-turn';
+      txt = `Navbat: ${match.turn === 'w' ? "1-o'yinchi (Oq)" : "2-o'yinchi (Qora)"}`;
+    } else if (isMyTurn && match.must_capture) {
+      cls += ' alert';
+      txt = "Majburiy urish! Qizil halqali donani tanlang";
+    } else if (isMyTurn) {
+      cls += ' your-turn';
+      txt = "Sizning navbatingiz!";
+    } else {
+      txt = isPvP ? "Raqibning navbati..." : "Robot yurmoqda...";
+    }
+    statusEl.className = cls;
+    statusEl.textContent = txt;
+  }
+
+  const moveCountEl = document.getElementById('move-count-label');
+  if (moveCountEl) moveCountEl.textContent = `${(match.moves || []).length} yurish`;
+
+  const histEl = document.getElementById('move-history');
+  if (histEl) {
+    histEl.innerHTML = renderMoveHistoryRows(match.moves || []);
+    histEl.scrollTop = histEl.scrollHeight;
+  }
+
+  const topCoins = document.getElementById('topbar-coins');
+  if (topCoins) topCoins.textContent = Number(state.profile.coins || 0).toLocaleString('uz-UZ');
+
+  modalRoot.innerHTML = renderModal(state.modal);
+}
+
+function render(forceFull = false) {
   applyAppearance();
   if (!state.profile) {
+    state.lastRenderedView = 'login';
     appEl.innerHTML = renderLogin(state);
     modalRoot.innerHTML = '';
     return;
   }
+
+  // If already inside an arena view and not forcing a full mount -> update in place (NO flicker!)
+  const isArena = state.view === 'game-robot' || state.view === 'game-pvp' || state.view === 'game-local-pvp';
+  if (!forceFull && isArena && state.lastRenderedView === state.view && document.getElementById('arena-board-grid')) {
+    updateArenaInPlace();
+    return;
+  }
+
+  const viewChanged = state.lastRenderedView !== state.view;
+  state.lastRenderedView = state.view;
 
   let bodyHtml = '';
   switch (state.view) {
@@ -151,12 +286,11 @@ function render() {
 
   appEl.innerHTML = `
     ${renderTopbar(state)}
-    <main class="main-content">${bodyHtml}</main>
+    <main class="main-content ${viewChanged ? 'view-enter' : ''}">${bodyHtml}</main>
     ${renderBottomNav(state)}
   `;
   modalRoot.innerHTML = renderModal(state.modal);
 
-  // Auto-scroll move history to bottom
   const histEl = document.getElementById('move-history');
   if (histEl) histEl.scrollTop = histEl.scrollHeight;
 }
@@ -239,14 +373,19 @@ async function commitMove(move) {
 
   if (state.view === 'game-local-pvp') {
     const m = state.localPvpMatch;
-    if (!m || m.status !== 'playing') return;
+    if (!m || m.status !== 'playing' || state.submittingMove) return;
     const canonical = findMatchingLegalMove(m.board, m.turn, move);
     if (!canonical) {
       toast("Bu yurish shashka qoidalariga zid", 'error');
       audio.error();
       return;
     }
-    const movingP = m.board[canonical.from[0]][canonical.from[1]];
+    state.submittingMove = true;
+    const animEnabled = state.profile?.settings?.animations !== false;
+    const boardBefore = m.board.map((r) => r.slice());
+    const movingP = boardBefore[canonical.from[0]][canonical.from[1]];
+    await animateMoveOnBoard(document.getElementById('arena-board'), canonical, movingP, 'w', canonical.captures.length > 0, animEnabled);
+
     const applied = applyMove(m.board, canonical);
     m.board = applied.board;
     m.half_move_clock = (canonical.captures.length || (movingP && !isKing(movingP))) ? 0 : m.half_move_clock + 1;
@@ -261,9 +400,12 @@ async function commitMove(move) {
     const st = checkGameStatus(m.board, m.turn, m.half_move_clock, m.position_counts);
     m.legal_moves = st.status === 'playing' ? getLegalMoves(m.board, m.turn) : [];
     m.must_capture = m.legal_moves.length > 0 && m.legal_moves[0].captures.length > 0;
-    render();
+    state.submittingMove = false;
+    state.pulseOppLast = true;
+    updateArenaInPlace();
+    setTimeout(() => { state.pulseOppLast = false; }, 1400);
     if (canonical.captures.length) {
-      spawnCaptureParticles(document.getElementById('arena-board'), canonical.captures, 'w', state.profile?.effect_style, state.profile?.settings?.animations !== false);
+      spawnCaptureParticles(document.getElementById('arena-board'), canonical.captures, 'w', state.profile?.effect_style, animEnabled);
     }
     if (st.status === 'finished') {
       m.status = 'finished';
@@ -280,42 +422,67 @@ async function commitMove(move) {
         isPvP: false,
         isLocalPvP: true,
       };
-      render();
+      modalRoot.innerHTML = renderModal(state.modal);
     }
     return;
   }
 
   if (!state.currentMatch || state.submittingMove) return;
+  const animEnabled = state.profile?.settings?.animations !== false;
+  const prevBoard = state.currentMatch.board.map((row) => row.slice());
+  const myColor = state.currentMatch.player_color || 'w';
   state.submittingMove = true;
-  render();
+  state.pulseOppLast = false;
+
   try {
     const res = await api.sendMove(state.currentMatch.id, move);
+    const pm = res.player_move;
+    const am = res.ai_move;
+
+    // STEP 1: Animate player's own move smoothly on the board!
+    if (pm) {
+      const pPiece = prevBoard[pm.from[0]]?.[pm.from[1]];
+      state.displayBoardOverride = prevBoard;
+      await animateMoveOnBoard(document.getElementById('arena-board'), pm, pPiece, myColor, (pm.captures || []).length > 0, animEnabled);
+
+      // Compute intermediate board (after player move, before AI move!)
+      const afterPlayer = applyMove(prevBoard, pm).board;
+      state.displayBoardOverride = afterPlayer;
+      state.lastMoveOverride = pm;
+      if (pm.promoted) audio.promote();
+      else if (pm.captures?.length) audio.capture();
+      else audio.move();
+      updateArenaInPlace();
+      if (pm.captures?.length) {
+        spawnCaptureParticles(document.getElementById('arena-board'), pm.captures, myColor, state.profile.effect_style, animEnabled);
+      }
+
+      // STEP 2: Brief pause so the player clearly sees their move settled & opponent taking turn
+      if (am) {
+        await new Promise((r) => setTimeout(r, 420));
+        const aiPiece = afterPlayer[am.from[0]]?.[am.from[1]];
+        await animateMoveOnBoard(document.getElementById('arena-board'), am, aiPiece, myColor, (am.captures || []).length > 0, animEnabled);
+      }
+    }
+
+    // STEP 3: Commit final board with golden pulse highlight on opponent's move!
+    state.displayBoardOverride = null;
+    state.lastMoveOverride = null;
     state.currentMatch = res.match;
     state.activeRobotMatch = res.match.status === 'playing' ? res.match : null;
     if (res.profile) state.profile = res.profile;
-
-    // Feedback sounds & particles
-    const pm = res.player_move;
-    const am = res.ai_move;
-    if (pm?.promoted) audio.promote();
-    else if (pm?.captures?.length) audio.capture();
-    else audio.move();
-
-    render();
-    const boardEl = document.getElementById('arena-board');
-    if (pm?.captures?.length) {
-      spawnCaptureParticles(boardEl, pm.captures, res.match.player_color, state.profile.effect_style, state.profile.settings?.animations !== false);
-    }
+    state.pulseOppLast = Boolean(am);
+    state.submittingMove = false;
+    updateArenaInPlace();
 
     if (am) {
-      setTimeout(() => {
-        if (am.promoted) audio.promote();
-        else if (am.captures?.length) audio.capture();
-        else audio.move();
-        if (am.captures?.length) {
-          spawnCaptureParticles(document.getElementById('arena-board'), am.captures, res.match.player_color, state.profile.effect_style, state.profile.settings?.animations !== false);
-        }
-      }, 180);
+      if (am.promoted) audio.promote();
+      else if (am.captures?.length) audio.capture();
+      else audio.move();
+      if (am.captures?.length) {
+        spawnCaptureParticles(document.getElementById('arena-board'), am.captures, myColor, state.profile.effect_style, animEnabled);
+      }
+      setTimeout(() => { state.pulseOppLast = false; }, 1800);
     }
 
     if (res.match.status === 'finished') {
@@ -334,14 +501,15 @@ async function commitMove(move) {
         reward: res.reward,
         isPvP: false,
       };
-      render();
+      modalRoot.innerHTML = renderModal(state.modal);
     }
   } catch (e) {
+    state.displayBoardOverride = null;
+    state.lastMoveOverride = null;
+    state.submittingMove = false;
     toast(e.message, 'error');
     audio.error();
-  } finally {
-    state.submittingMove = false;
-    render();
+    updateArenaInPlace();
   }
 }
 
@@ -390,14 +558,26 @@ pvp.onMessage(async (msg) => {
   }
 
   if (msg.type === 'move_made') {
-    state.pvpRoom = msg.room;
+    const prevBoard = state.pvpRoom?.board ? state.pvpRoom.board.map((r) => r.slice()) : null;
     const lm = msg.last_move;
+    const myColor = msg.room.my_color || 'w';
+    const animEnabled = state.profile?.settings?.animations !== false;
+    const isOpp = lm && lm.color !== myColor;
+
+    if (prevBoard && lm && document.getElementById('arena-board')) {
+      const movingP = prevBoard[lm.from[0]]?.[lm.from[1]];
+      await animateMoveOnBoard(document.getElementById('arena-board'), lm, movingP, myColor, (lm.captures || []).length > 0, animEnabled);
+    }
+
+    state.pvpRoom = msg.room;
+    state.pulseOppLast = Boolean(isOpp);
     if (lm?.promoted) audio.promote();
     else if (lm?.captures?.length) audio.capture();
     else audio.move();
-    render();
+    updateArenaInPlace();
+    if (isOpp) setTimeout(() => { state.pulseOppLast = false; }, 1800);
     if (lm?.captures?.length) {
-      spawnCaptureParticles(document.getElementById('arena-board'), lm.captures, msg.room.my_color, state.profile?.effect_style, state.profile?.settings?.animations !== false);
+      spawnCaptureParticles(document.getElementById('arena-board'), lm.captures, myColor, state.profile?.effect_style, animEnabled);
     }
     return;
   }
@@ -642,13 +822,13 @@ document.addEventListener('click', async (ev) => {
     case 'pause-game':
       state.paused = !state.paused;
       audio.click();
-      render();
+      render(true);
       break;
 
     case 'resume-game':
       state.paused = false;
       audio.click();
-      render();
+      render(true);
       break;
 
     case 'resign-game':
@@ -908,6 +1088,14 @@ document.addEventListener('submit', async (ev) => {
       const res = await api.login(name, state.loginAvatar);
       setToken(res.token);
       state.profile = res.profile;
+      // One-time migration to Light theme default
+      if (!localStorage.getItem('shashka_theme_v2_light')) {
+        try {
+          const upd = await api.updateProfile({ settings: { theme: 'light' } });
+          state.profile = upd.profile;
+          localStorage.setItem('shashka_theme_v2_light', '1');
+        } catch { /* ignore */ }
+      }
       state.view = 'home';
       audio.win();
       toast(`Xush kelibsiz, ${state.profile.name}!`, 'gold');
@@ -983,6 +1171,14 @@ async function boot() {
     try {
       const res = await api.profile();
       state.profile = res.profile;
+      // One-time migration to Light theme default
+      if (!localStorage.getItem('shashka_theme_v2_light')) {
+        try {
+          const upd = await api.updateProfile({ settings: { theme: 'light' } });
+          state.profile = upd.profile;
+          localStorage.setItem('shashka_theme_v2_light', '1');
+        } catch { /* ignore */ }
+      }
       state.view = 'home';
       await loadExtrasForView('home');
       if (state.backendMode === 'server') pvp.connect();
