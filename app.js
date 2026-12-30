@@ -49,6 +49,32 @@ function detectInviteCode() {
   return '';
 }
 
+function loadSavedLocalP2() {
+  try {
+    const raw = localStorage.getItem('shashka_local_p2');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        name: typeof parsed?.name === 'string' ? parsed.name.slice(0, 22) : '',
+        avatar: typeof parsed?.avatar === 'string' ? parsed.avatar : 'avatar_eagle',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { name: '', avatar: 'avatar_eagle' };
+}
+
+function saveLocalP2(name, avatar) {
+  try {
+    localStorage.setItem('shashka_local_p2', JSON.stringify({ name, avatar }));
+  } catch {
+    // ignore
+  }
+}
+
+const savedLocalP2 = loadSavedLocalP2();
+
 const state = {
   profile: null,
   catalog: [],
@@ -59,6 +85,8 @@ const state = {
   activeRobotMatch: null,
   currentMatch: null,
   localPvpMatch: null,
+  localPvpP2Name: savedLocalP2.name,
+  localPvpP2Avatar: savedLocalP2.avatar,
   pvpRoom: null,
   backendMode: 'local',
   customServerUrl: getCustomServerUrl(),
@@ -200,13 +228,20 @@ function updateArenaInPlace() {
     oppRight.innerHTML = `${match.status === 'playing' && match.turn === oppColor ? '<span class="turn-tag">Navbat</span>' : ''}<span class="piece-counter">${oppPieces}${oppKings ? ` <small style="color:var(--gold)">(${oppKings}👑)</small>` : ''}</span>`;
   }
   if (meRight) {
-    meRight.innerHTML = `${isMyTurn && !isLocalPvP ? '<span class="turn-tag">Sizning navbat</span>' : ''}<span class="piece-counter">${myPieces}${myKings ? ` <small style="color:var(--gold)">(${myKings}👑)</small>` : ''}</span>`;
+    const meTurnTag = isLocalPvP
+      ? (match.status === 'playing' && match.turn === myColor ? '<span class="turn-tag">Navbat</span>' : '')
+      : (isMyTurn ? '<span class="turn-tag">Sizning navbat</span>' : '');
+    meRight.innerHTML = `${meTurnTag}<span class="piece-counter">${myPieces}${myKings ? ` <small style="color:var(--gold)">(${myKings}👑)</small>` : ''}</span>`;
   }
 
   const statusEl = document.getElementById('arena-status-banner');
   if (statusEl) {
     let cls = 'status-banner';
     let txt = '';
+    const localTurnName = match.turn === 'w'
+      ? (match.player1?.name || "1-o'yinchi")
+      : (match.player2?.name || "2-o'yinchi");
+    const localTurnColor = match.turn === 'w' ? 'Oq' : 'Qora';
     if (match.status === 'finished') {
       txt = "O'yin yakunlandi";
     } else if (state.submittingMove && !isPvP) {
@@ -217,10 +252,10 @@ function updateArenaInPlace() {
       txt = "Raqib aloqadan uzildi — qayta ulanishi kutilmoqda...";
     } else if (isLocalPvP && match.must_capture) {
       cls += ' alert';
-      txt = `${match.turn === 'w' ? 'Oqlar' : 'Qoralar'} majburiy urishi kerak!`;
+      txt = `${localTurnName} (${localTurnColor}) majburiy urishi kerak!`;
     } else if (isLocalPvP) {
       cls += ' your-turn';
-      txt = `Navbat: ${match.turn === 'w' ? "1-o'yinchi (Oq)" : "2-o'yinchi (Qora)"}`;
+      txt = `Navbat: ${localTurnName} (${localTurnColor})`;
     } else if (isMyTurn && match.must_capture) {
       cls += ' alert';
       txt = "Majburiy urish! Qizil halqali donani tanlang";
@@ -341,6 +376,58 @@ function navigate(view) {
   loadExtrasForView(view);
 }
 
+function openLocalPvpSetup() {
+  audio.click();
+  const freeAvatars = (state.catalog || []).filter((i) => i.category === 'avatar' && i.price === 0);
+  if (freeAvatars.length && !freeAvatars.some((a) => a.id === state.localPvpP2Avatar)) {
+    const diff = freeAvatars.find((a) => a.id !== state.profile?.avatar);
+    state.localPvpP2Avatar = (diff || freeAvatars[0]).id;
+  } else if (!state.localPvpP2Avatar) {
+    state.localPvpP2Avatar = 'avatar_eagle';
+  }
+  state.modal = {
+    type: 'local_pvp_setup',
+    catalog: state.catalog,
+    p1: state.profile,
+    p2Name: state.localPvpP2Name,
+    p2Avatar: state.localPvpP2Avatar,
+  };
+  modalRoot.innerHTML = renderModal(state.modal);
+  setTimeout(() => document.getElementById('local-p2-name')?.focus(), 40);
+}
+
+function startLocalPvpGame(p2Name, p2Avatar) {
+  const board = createInitialBoard();
+  const legal = getLegalMoves(board, 'w');
+  const p = state.profile;
+  const cleanName = String(p2Name || '').trim().replace(/\s+/g, ' ').slice(0, 22);
+  const avatarId = p2Avatar || 'avatar_eagle';
+  state.localPvpP2Name = cleanName;
+  state.localPvpP2Avatar = avatarId;
+  saveLocalP2(cleanName, avatarId);
+  state.localPvpMatch = {
+    board,
+    turn: 'w',
+    half_move_clock: 0,
+    position_counts: { [boardHash(board, 'w')]: 1 },
+    moves: [],
+    legal_moves: legal,
+    must_capture: false,
+    status: 'playing',
+    winner: null,
+    reason: null,
+    player1: { name: p.name, avatar: p.avatar, frame: p.frame || 'none', level: p.level },
+    player2: { name: cleanName, avatar: avatarId, frame: 'bronze', level: 1 },
+  };
+  state.modal = null;
+  state.paused = false;
+  boardCtrl.resetSelection();
+  state.view = 'game-local-pvp';
+  audio.move();
+  toast(`${p.name} vs ${cleanName} — o'yin boshlandi! Oqlar yuradi.`, 'gold');
+  render(true);
+}
+
 async function startRobotMatch(difficulty, color) {
   if (state.loading) return;
   state.loading = true;
@@ -416,7 +503,9 @@ async function commitMove(move) {
       state.modal = {
         type: 'game_over',
         outcome: st.winner === 'draw' ? 'draw' : 'win',
-        winnerLabel: st.winner === 'w' ? "1-o'yinchi (Oq)" : "2-o'yinchi (Qora)",
+        winnerLabel: st.winner === 'w'
+          ? `${m.player1?.name || "1-o'yinchi"} (Oq)`
+          : `${m.player2?.name || "2-o'yinchi"} (Qora)`,
         reason: st.reason,
         reward: null,
         isPvP: false,
@@ -719,6 +808,24 @@ document.addEventListener('click', async (ev) => {
     return;
   }
 
+  const p2AvBtn = ev.target.closest('[data-pick-p2-avatar]');
+  if (p2AvBtn) {
+    state.localPvpP2Avatar = p2AvBtn.dataset.pickP2Avatar;
+    if (state.modal?.type === 'local_pvp_setup') {
+      state.modal.p2Avatar = state.localPvpP2Avatar;
+    }
+    audio.select();
+    const picker = modalRoot.querySelector('.local-pvp-avatar-picker');
+    if (picker) {
+      picker.querySelectorAll('[data-pick-p2-avatar]').forEach((el) => {
+        el.classList.toggle('selected', el.dataset.pickP2Avatar === state.localPvpP2Avatar);
+      });
+    } else {
+      render();
+    }
+    return;
+  }
+
   const diffBtn = ev.target.closest('[data-pick-diff]');
   if (diffBtn) {
     state.robotDiff = diffBtn.dataset.pickDiff;
@@ -846,7 +953,9 @@ document.addEventListener('click', async (ev) => {
         state.modal = {
           type: 'game_over',
           outcome: 'win',
-          winnerLabel: winner === 'w' ? "1-o'yinchi (Oq)" : "2-o'yinchi (Qora)",
+          winnerLabel: winner === 'w'
+            ? `${state.localPvpMatch.player1?.name || "1-o'yinchi"} (Oq)`
+            : `${state.localPvpMatch.player2?.name || "2-o'yinchi"} (Qora)`,
           reason: 'resign',
           reward: null,
           isPvP: false,
@@ -894,28 +1003,17 @@ document.addEventListener('click', async (ev) => {
       render();
       break;
 
+    case 'open-local-pvp-setup':
+      openLocalPvpSetup();
+      break;
+
     case 'start-local-pvp': {
-      const board = createInitialBoard();
-      const legal = getLegalMoves(board, 'w');
-      state.localPvpMatch = {
-        board,
-        turn: 'w',
-        half_move_clock: 0,
-        position_counts: { [boardHash(board, 'w')]: 1 },
-        moves: [],
-        legal_moves: legal,
-        must_capture: false,
-        status: 'playing',
-        winner: null,
-        reason: null,
-      };
-      state.modal = null;
-      state.paused = false;
-      boardCtrl.resetSelection();
-      state.view = 'game-local-pvp';
-      audio.move();
-      toast("2 o'yinchilik o'yin boshlandi! Oqlar yuradi.", 'gold');
-      render();
+      const existingP2 = state.localPvpMatch?.player2;
+      if (existingP2?.name) {
+        startLocalPvpGame(existingP2.name, existingP2.avatar);
+      } else {
+        openLocalPvpSetup();
+      }
       break;
     }
 
@@ -1135,6 +1233,20 @@ document.addEventListener('submit', async (ev) => {
     return;
   }
 
+  if (ev.target.id === 'local-pvp-setup-form') {
+    ev.preventDefault();
+    const nameInput = document.getElementById('local-p2-name');
+    const name = (nameInput?.value || '').trim().replace(/\s+/g, ' ');
+    if (name.length < 2) {
+      toast("2-o'yinchi ismi kamida 2 ta harfdan iborat bo'lsin", 'error');
+      audio.error();
+      nameInput?.focus();
+      return;
+    }
+    startLocalPvpGame(name, state.localPvpP2Avatar);
+    return;
+  }
+
   if (ev.target.id === 'rename-form') {
     ev.preventDefault();
     const name = (document.getElementById('settings-name')?.value || '').trim();
@@ -1150,10 +1262,16 @@ document.addEventListener('submit', async (ev) => {
   }
 });
 
-// Keep input value synced while picking avatar on login screen
+// Keep input value synced while picking avatar on login screen and local PvP setup
 document.addEventListener('input', (ev) => {
   if (ev.target.id === 'login-name') {
     state.loginName = ev.target.value;
+  }
+  if (ev.target.id === 'local-p2-name') {
+    state.localPvpP2Name = ev.target.value;
+    if (state.modal?.type === 'local_pvp_setup') {
+      state.modal.p2Name = ev.target.value;
+    }
   }
 });
 
