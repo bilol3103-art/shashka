@@ -427,7 +427,7 @@ export function renderPvPLobby(state) {
           <h3 style="margin:4px 0 6px;font-size:1.2rem">Bir telefon yoki kompyuterda 2 kishi</h3>
           <p style="margin:0;color:var(--text-muted);font-size:.88rem">Do'stingiz bilan navbatma-navbat bitta ekranda o'ynang. Barcha shashka qoidalari (majburiy urish, ketma-ket urish, shoh) to'liq ishlaydi.</p>
         </div>
-        <button class="btn btn-emerald btn-lg" data-action="start-local-pvp">${icon('play')} Boshlash</button>
+        <button class="btn btn-emerald btn-lg" data-action="open-local-pvp-setup">${icon('play')} Boshlash</button>
       </div>
 
       ${
@@ -502,12 +502,12 @@ export function renderGameArena(state, boardCtrl) {
   const counts = countBoardPieces(match.board);
 
   const mePlayer = isLocalPvP
-    ? { name: "1-o'yinchi (Oq)", avatar: p.avatar, frame: p.frame, level: p.level }
+    ? (match.player1 || { name: p.name, avatar: p.avatar, frame: p.frame, level: p.level })
     : isPvP
       ? (myColor === 'w' ? match.white : match.black) || p
       : p;
   const oppPlayer = isLocalPvP
-    ? { name: "2-o'yinchi (Qora)", avatar: 'avatar_samurai', frame: 'bronze', level: 1 }
+    ? (match.player2 || { name: "2-o'yinchi", avatar: 'avatar_samurai', frame: 'bronze', level: 1 })
     : isPvP
       ? (myColor === 'w' ? match.black : match.white) || { name: "Do'st", avatar: 'avatar_eagle', frame: 'none', level: 1, connected: false }
       : { name: `Robot (${diffLabel(match.difficulty)})`, avatar: 'robot_bot', frame: 'silver', level: match.difficulty === 'hard' ? 10 : match.difficulty === 'medium' ? 5 : 2 };
@@ -543,10 +543,12 @@ export function renderGameArena(state, boardCtrl) {
     bannerText = "Raqib aloqadan uzildi — qayta ulanishi kutilmoqda...";
   } else if (isLocalPvP && match.must_capture) {
     bannerCls = 'alert';
-    bannerText = `${match.turn === 'w' ? 'Oqlar' : 'Qoralar'} majburiy urishi kerak!`;
+    const turnName = match.turn === 'w' ? mePlayer.name : oppPlayer.name;
+    bannerText = `${escapeHtml(turnName)} (${match.turn === 'w' ? 'Oq' : 'Qora'}) majburiy urishi kerak!`;
   } else if (isLocalPvP) {
     bannerCls = 'your-turn';
-    bannerText = `Navbat: ${match.turn === 'w' ? "1-o'yinchi (Oq)" : "2-o'yinchi (Qora)"}`;
+    const turnName = match.turn === 'w' ? mePlayer.name : oppPlayer.name;
+    bannerText = `Navbat: ${escapeHtml(turnName)} (${match.turn === 'w' ? 'Oq' : 'Qora'})`;
   } else if (isMyTurn && match.must_capture) {
     bannerCls = 'alert';
     bannerText = "Majburiy urish! Qizil ramkali donani tanlang";
@@ -596,7 +598,7 @@ export function renderGameArena(state, boardCtrl) {
               <div class="pb-name">${escapeHtml(oppPlayer.name)}</div>
               <div class="pb-sub">
                 <span class="piece-dot ${oppColor}" style="width:12px;height:12px"></span>
-                ${oppColor === 'w' ? 'Oq' : 'Qora'} • Level ${oppPlayer.level || 1}
+                ${oppColor === 'w' ? 'Oq' : 'Qora'} • ${isLocalPvP ? "2-o'yinchi" : `Level ${oppPlayer.level || 1}`}
                 ${isPvP ? (oppPlayer.connected === false ? '• <span style="color:#a93226">Oflayn</span>' : '• <span style="color:#1f6f52">Onlayn</span>') : ''}
               </div>
             </div>
@@ -612,19 +614,19 @@ export function renderGameArena(state, boardCtrl) {
           ${state.floatingReaction ? `<div class="reaction-toast">${escapeHtml(state.floatingReaction)}</div>` : ''}
         </div>
 
-        <div class="player-bar ${isMyTurn ? 'active-turn' : ''}" id="me-player-bar">
+        <div class="player-bar ${match.status === 'playing' && match.turn === myColor ? 'active-turn' : ''}" id="me-player-bar">
           <div class="pb-left">
             ${renderAvatar(mePlayer.avatar, mePlayer.frame || 'none', 'sm')}
             <div style="min-width:0">
-              <div class="pb-name">${escapeHtml(mePlayer.name)} (Siz)</div>
+              <div class="pb-name">${escapeHtml(mePlayer.name)}${isLocalPvP ? '' : ' (Siz)'}</div>
               <div class="pb-sub">
                 <span class="piece-dot ${myColor}" style="width:12px;height:12px"></span>
-                ${myColor === 'w' ? 'Oq' : 'Qora'} • Level ${mePlayer.level || p.level}
+                ${myColor === 'w' ? 'Oq' : 'Qora'} • ${isLocalPvP ? "1-o'yinchi" : `Level ${mePlayer.level || p.level}`}
               </div>
             </div>
           </div>
           <div class="pb-right" id="me-pb-right">
-            ${isMyTurn ? '<span class="turn-tag">Sizning navbat</span>' : ''}
+            ${match.status === 'playing' && match.turn === myColor ? `<span class="turn-tag">${isLocalPvP ? 'Navbat' : 'Sizning navbat'}</span>` : ''}
             <span class="piece-counter">${myPieces}${myKings ? ` <small style="color:var(--gold)">(${myKings}👑)</small>` : ''}</span>
           </div>
         </div>
@@ -1054,6 +1056,69 @@ export function renderSettings(state) {
 export function renderModal(modal) {
   if (!modal) return '';
 
+  if (modal.type === 'local_pvp_setup') {
+    const freeAvatars = (modal.catalog || []).filter((i) => i.category === 'avatar' && i.price === 0);
+    const selAvatar = modal.p2Avatar || 'avatar_eagle';
+    const p1 = modal.p1;
+    return `
+      <div class="modal-backdrop">
+        <form class="modal-card local-pvp-modal" id="local-pvp-setup-form">
+          <div class="modal-icon" style="background:var(--emerald-soft);border-color:rgba(31,111,82,0.35);color:var(--emerald)">${icon('swords')}</div>
+          <h2 style="margin:0 0 6px;font-size:1.4rem">2-o'yinchi ma'lumotlari</h2>
+          <p style="margin:0 0 14px;color:var(--text-muted);font-size:.88rem">O'yin boshlanishidan oldin ikkinchi o'yinchi ham ismini yozib, avatarini tanlasin</p>
+
+          ${
+            p1
+              ? `<div class="pvp-p1-strip">
+                   ${renderAvatar(p1.avatar, p1.frame || 'none', 'sm')}
+                   <div style="text-align:left;min-width:0;flex:1">
+                     <div style="font-size:.73rem;color:var(--text-muted);font-weight:700">1-o'yinchi (Oq donalar)</div>
+                     <div style="font-weight:800;font-size:.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p1.name)}</div>
+                   </div>
+                   <span class="chip chip-gold" style="font-size:.72rem">VS</span>
+                 </div>`
+              : ''
+          }
+
+          <div style="text-align:left;margin-bottom:14px">
+            <label for="local-p2-name" style="display:block;font-size:.82rem;font-weight:700;color:var(--text-muted);margin-bottom:7px">2-o'yinchi ismi (Qora donalar)</label>
+            <input
+              type="text"
+              class="input"
+              id="local-p2-name"
+              placeholder="Masalan: Javohir"
+              maxlength="22"
+              minlength="2"
+              required
+              value="${escapeHtml(modal.p2Name || '')}"
+              autocomplete="off"
+            />
+          </div>
+
+          <div style="text-align:left;margin-bottom:18px">
+            <label style="display:block;font-size:.82rem;font-weight:700;color:var(--text-muted);margin-bottom:8px">Rasm / avatar tanlang</label>
+            <div class="avatar-picker local-pvp-avatar-picker">
+              ${freeAvatars
+                .map(
+                  (av) => `
+                  <button type="button" class="avatar-option ${selAvatar === av.id ? 'selected' : ''}" data-pick-p2-avatar="${av.id}">
+                    ${renderAvatar(av.id, 'bronze', 'md')}
+                    <span>${escapeHtml(av.name)}</span>
+                  </button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Bekor qilish</button>
+            <button type="submit" class="btn btn-emerald" id="local-pvp-start-submit">${icon('play')} O'yinni boshlash</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
   if (modal.type === 'game_over') {
     const { outcome, reason, reward, isPvP, isLocalPvP, rematchPending, winnerLabel } = modal;
     const title = isLocalPvP
@@ -1087,7 +1152,8 @@ export function renderModal(modal) {
           <div style="display:flex;gap:10px;margin-top:20px;justify-content:center;flex-wrap:wrap">
             ${
               isLocalPvP
-                ? `<button class="btn btn-gold" data-action="start-local-pvp">${icon('refresh')} Yana o'ynash</button>`
+                ? `<button class="btn btn-gold" data-action="start-local-pvp">${icon('refresh')} Yana o'ynash</button>
+                   <button class="btn btn-ghost" data-action="open-local-pvp-setup">${icon('user')} 2-o'yinchi</button>`
                 : isPvP
                 ? `<button class="btn btn-gold" data-action="pvp-rematch-offer" ${rematchPending ? 'disabled' : ''}>${icon('refresh')} ${rematchPending ? 'Kutilmoqda...' : 'Qayta o‘ynash'}</button>`
                 : `<button class="btn btn-gold" data-action="restart-robot">${icon('refresh')} Qayta boshlash</button>`
