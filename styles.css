@@ -1075,6 +1075,14 @@ body[data-theme="dark"] .day-card .day-coin { color: var(--gold); }
   background: var(--surface-strong); border: 1px solid var(--border);
   box-shadow: var(--shadow-lg); text-align: center; color: var(--text);
   animation: modalPop 0.22s ease;
+  max-height: calc(100vh - 36px); overflow-y: auto;
+}
+.modal-card.local-pvp-modal { max-width: 480px; }
+.pvp-p1-strip {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: var(--gold-soft); border: 1px solid rgba(168, 118, 32, 0.25);
 }
 @keyframes modalPop { from { opacity: 0; transform: scale(0.93) translateY(10px); } to { opacity: 1; transform: scale(1) translateY(0); } }
 .modal-icon {
